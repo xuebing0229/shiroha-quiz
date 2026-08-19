@@ -939,7 +939,8 @@ fun PracticeScreen(
                 ) {
                     CompactPracticeChip(
                         if (isBatchPractice) "第 $batchGroupNumber 组 · ${QuizRepository.practiceIndex - batchGroupStart + 1} / $batchGroupTotal 题" else "第 ${QuizRepository.practiceIndex + 1} / ${practiceQuestions.size} 题",
-                        selected = true
+                        selected = true,
+                        onClick = if (isReciteMode) null else ({ showPracticeAnswerSheet = true })
                     )
                     CompactPracticeChip(typeLabel(question.type))
                     if (isReciteMode) CompactPracticeChip("背题模式", selected = true)
@@ -2284,10 +2285,19 @@ private fun SlashQuestionRoundButton(
 @Composable
 private fun CompactPracticeChip(
     text: String,
-    selected: Boolean = false
+    selected: Boolean = false,
+    onClick: (() -> Unit)? = null
 ) {
     Surface(
-        modifier = Modifier.defaultMinSize(minHeight = 32.dp),
+        modifier = Modifier
+            .defaultMinSize(minHeight = 32.dp)
+            .then(
+                if (onClick != null) {
+                    Modifier.practiceNoRipplePillClick(onClick = onClick)
+                } else {
+                    Modifier
+                }
+            ),
         shape = RoundedCornerShape(ShirohaRadius.Pill),
         color = if (selected) ShirohaColors.BrandPrimarySoft else ShirohaColors.CardMuted,
         border = BorderStroke(ShirohaDimens.Hairline, if (selected) ShirohaColors.LineSelected else ShirohaColors.LineSoft)

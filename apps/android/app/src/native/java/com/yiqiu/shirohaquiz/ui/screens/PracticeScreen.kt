@@ -1299,6 +1299,16 @@ fun PracticeScreen(
                         onFollowUpTextChange = { value ->
                             updateSingleQuestionAiSession { state -> state.copy(followUpText = value, error = null) }
                         },
+                        onAnalysisTextChange = { value ->
+                            updateSingleQuestionAiSession { state ->
+                                val currentAnalysis = state.analysis ?: return@updateSingleQuestionAiSession state
+                                state.copy(
+                                    analysis = currentAnalysis.copy(analysis = value),
+                                    error = null,
+                                    saveNotice = null
+                                )
+                            }
+                        },
                         onSendFollowUp = sendSingleQuestionAiFollowUp,
                         onSave = {
                             val aiAnalysis = singleQuestionAiSession.analysis
@@ -3202,6 +3212,7 @@ private fun SingleQuestionAiAnalysisPanel(
     onAnalyze: () -> Unit,
     onToggleFollowUp: () -> Unit,
     onFollowUpTextChange: (String) -> Unit,
+    onAnalysisTextChange: (String) -> Unit,
     onSendFollowUp: () -> Unit,
     onSave: () -> Unit
 ) {
@@ -3265,7 +3276,11 @@ private fun SingleQuestionAiAnalysisPanel(
             NoticeCard(message, warning = false)
         }
         analysis?.let { result ->
-            SingleQuestionAiResultCard(result)
+            SingleQuestionAiResultCard(
+                result = result,
+                enabled = !isLoading,
+                onAnalysisTextChange = onAnalysisTextChange
+            )
         }
         if (session.messages.isNotEmpty()) {
             SingleQuestionAiConversationCard(session.messages)
@@ -3342,7 +3357,11 @@ private fun SingleQuestionAiConversationCard(messages: List<SingleQuestionAiChat
 }
 
 @Composable
-private fun SingleQuestionAiResultCard(result: AiSingleQuestionAnalysis) {
+private fun SingleQuestionAiResultCard(
+    result: AiSingleQuestionAnalysis,
+    enabled: Boolean,
+    onAnalysisTextChange: (String) -> Unit
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -3386,10 +3405,16 @@ private fun SingleQuestionAiResultCard(result: AiSingleQuestionAnalysis) {
                     fontWeight = FontWeight.SemiBold
                 )
             }
-            Text(
-                text = LatexDisplayFormatter.format(formatAnalysisForDisplay(result.analysis)),
-                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            OutlinedTextField(
+                value = result.analysis,
+                onValueChange = onAnalysisTextChange,
+                label = { Text("解析草稿（可手动修改）") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 5,
+                maxLines = 16,
+                enabled = enabled,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp)
             )
             result.warning.takeIf { it.isNotBlank() }?.let { warning ->
                 Text(

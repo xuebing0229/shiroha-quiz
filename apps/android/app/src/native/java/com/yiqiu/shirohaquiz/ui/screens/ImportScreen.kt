@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RemoveCircle
@@ -111,6 +112,7 @@ import com.yiqiu.shirohaquiz.importer.model.WarningLevel
 import com.yiqiu.shirohaquiz.importer.parser.QuizImportParser
 import com.yiqiu.shirohaquiz.importer.parser.TextImportDecoder
 import com.yiqiu.shirohaquiz.importer.validate.ImportValidator
+import com.yiqiu.shirohaquiz.importer.wjx.WjxImportClient
 import com.yiqiu.shirohaquiz.state.DEFAULT_BANK_GROUP_NAME
 import com.yiqiu.shirohaquiz.state.QuizRepository
 import com.yiqiu.shirohaquiz.ui.components.ActionPillButton
@@ -150,6 +152,7 @@ fun ImportScreen(
     val importScope = rememberCoroutineScope()
     var rawText by remember { mutableStateOf("") }
     var answerText by remember { mutableStateOf("") }
+    var wjxUrl by rememberSaveable { mutableStateOf("") }
     var importedImages by remember { mutableStateOf<List<QuestionImportAssetExtractor.ExtractedImportImage>>(emptyList()) }
     var selectedFileName by rememberSaveable { mutableStateOf("未选择文件") }
     var selectedAnswerFileName by rememberSaveable { mutableStateOf("未选择答案文件") }
@@ -723,6 +726,42 @@ fun ImportScreen(
         }
     }
 
+    fun startWjxImport() {
+        if (isImportBusy) return
+        val urlSnapshot = wjxUrl.trim()
+        if (urlSnapshot.isBlank()) {
+            statusText = "请先粘贴问卷星链接。"
+            isStatusWarn = true
+            return
+        }
+        isImportBusy = true
+        busyText = "正在获取并解析问卷星题库……"
+        statusText = busyText
+        isStatusWarn = false
+        clearParsedResult(clearImages = true)
+        importScope.launch {
+            val fetchResult = runCatching { WjxImportClient.fetch(urlSnapshot) }
+            isImportBusy = false
+            fetchResult.onSuccess { payload ->
+                useDualImport = false
+                rawText = payload.previewText
+                answerText = ""
+                importedImages = emptyList()
+                selectedFileName = "${payload.surveyTitle}.wjx"
+                selectedAnswerFileName = "未选择答案文件"
+                newBankName = payload.surveyTitle
+                rawTextEditorExpanded = payload.previewText.length <= LARGE_TEXT_PREVIEW_THRESHOLD
+                applyParsedResult(payload.result)
+                val answeredCount = payload.result.questions.count { it.answer.isNotEmpty() }
+                statusText = "已解析问卷星题库：${payload.result.questions.size} 题，其中 $answeredCount 题带公开答案。请预览核对后保存。"
+                isStatusWarn = payload.result.warnings.isNotEmpty()
+            }.onFailure { error ->
+                statusText = "问卷星导入失败：${error.message ?: "请检查链接是否公开且仍可访问"}"
+                isStatusWarn = true
+            }
+        }
+    }
+
     fun deleteReviewQuestionAt(index: Int) {
         val deletedQuestionId = editableQuestions.getOrNull(index)?.id
         val nextQuestions = editableQuestions.filterIndexed { currentIndex, _ -> currentIndex != index }
@@ -947,6 +986,45 @@ fun ImportScreen(
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(Modifier.height(14.dp))
+            Text(
+                text = "问卷星链接导入",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "支持公开的 wjx.cn / wjx.com / wjx.top 问卷；只请求一次页面，不提交答卷。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = wjxUrl,
+                onValueChange = { wjxUrl = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                label = { Text("问卷星链接") },
+                placeholder = { Text("https://ks.wjx.com/vm/……") }
+            )
+            Spacer(Modifier.height(10.dp))
+            ActionPillButton(
+                icon = Icons.Rounded.Link,
+                text = "获取并预览",
+                primary = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                fillWidthContent = true,
+                onClick = { startWjxImport() }
+            )
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = "本地文件导入",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(10.dp))
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = ShirohaColors.CardWhite62,

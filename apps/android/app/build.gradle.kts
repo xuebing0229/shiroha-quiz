@@ -26,9 +26,9 @@ android {
         }
         create("native") {
             dimension = "variant"
-            applicationId = "com.reqir.shirohaquiz"
-            versionCode = 205
-            versionName = "0.9.8.4"
+            applicationId = "com.xuebing0229.shirohaquiz"
+            versionCode = 206
+            versionName = "0.9.8.5-xuebing.1"
         }
     }
 
@@ -118,6 +118,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.material3:material3")
     implementation("com.google.android.material:material:1.12.0")
+    implementation("org.jsoup:jsoup:1.23.1")
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

@@ -254,7 +254,7 @@ object WjxImportClient {
 
     private fun optionKey(index: Int): String = ('A'.code + index).toChar().toString()
 
-    private fun toStandardText(questions: List<Question>): String = questions.joinToString("\n\n") { question ->
+    internal fun toStandardText(questions: List<Question>): String = questions.joinToString("\n\n") { question ->
         buildString {
             append(question.number.ifBlank { (questions.indexOf(question) + 1).toString() })
             append(". ")

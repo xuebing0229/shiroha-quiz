@@ -22,7 +22,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,7 +42,6 @@ fun AboutScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     var updateStatus by remember { mutableStateOf("正在检查 GitHub Release…") }
     var availableRelease by remember { mutableStateOf<AppRelease?>(null) }
@@ -95,28 +93,6 @@ fun AboutScreen(
             title = "关于 Shiroha Quiz",
             subtitle = "我是 Shiroha，欢迎关注。"
         )
-
-        GlassCard {
-            Text(
-                text = "项目地址",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "https://github.com/xuebing0229/shiroha-quiz",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.height(10.dp))
-            ActionPillButton(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                text = "打开 GitHub 项目页",
-                primary = true,
-                modifier = Modifier.height(42.dp),
-                onClick = { uriHandler.openUri("https://github.com/xuebing0229/shiroha-quiz") }
-            )
-        }
 
         GlassCard {
             Text(

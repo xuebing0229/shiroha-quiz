@@ -27,8 +27,8 @@ android {
         create("native") {
             dimension = "variant"
             applicationId = "com.xuebing0229.shirohaquiz"
-            versionCode = 210
-            versionName = "0.9.8.5-xuebing.5"
+            versionCode = 211
+            versionName = "0.9.8.5-xuebing.6"
         }
     }
 

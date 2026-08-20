@@ -1,5 +1,6 @@
 package com.yiqiu.shirohaquiz.ui.screens
 
+import android.annotation.SuppressLint
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -8,6 +9,8 @@ import androidx.compose.animation.core.tween
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RemoveCircle
@@ -68,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -88,6 +93,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -111,6 +117,9 @@ import com.yiqiu.shirohaquiz.importer.model.WarningLevel
 import com.yiqiu.shirohaquiz.importer.parser.QuizImportParser
 import com.yiqiu.shirohaquiz.importer.parser.TextImportDecoder
 import com.yiqiu.shirohaquiz.importer.validate.ImportValidator
+import com.yiqiu.shirohaquiz.importer.wjx.WjxImportClient
+import com.yiqiu.shirohaquiz.importer.wjx.WjxImportPayload
+import com.yiqiu.shirohaquiz.importer.wjx.WjxResultPageParser
 import com.yiqiu.shirohaquiz.state.DEFAULT_BANK_GROUP_NAME
 import com.yiqiu.shirohaquiz.state.QuizRepository
 import com.yiqiu.shirohaquiz.ui.components.ActionPillButton
@@ -139,6 +148,132 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
+import org.json.JSONArray
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun WjxResultBrowserScreen(
+    url: String,
+    onBack: () -> Unit,
+    onExtractHtml: (String) -> Unit
+) {
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var pageStatus by remember { mutableStateOf("等待问卷页面加载……") }
+
+    BackHandler {
+        val current = webView
+        if (current?.canGoBack() == true) current.goBack() else onBack()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            webView?.stopLoading()
+            webView?.destroy()
+            webView = null
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = ShirohaSpacing.Sm, vertical = ShirohaSpacing.Sm),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ShirohaHeader(
+            kicker = "WJX Result",
+            title = "交卷后提取答案",
+            subtitle = "可自动选择每题第一项；请由你确认并点击网页中的提交。交卷后展开答题解析，再提取答案。"
+        )
+        NoticeCard(
+            "点击网页中的提交会在问卷星产生一条真实答卷记录。App 只在你点击“提取当前页答案”后读取结果页。",
+            warning = true
+        )
+        AndroidView(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            factory = { context ->
+                WebView(context).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                            pageStatus = when {
+                                loadedUrl.orEmpty().contains("completemobile", ignoreCase = true) ->
+                                    "已到达交卷结果页。请展开“查看答题解析”，然后提取答案。"
+                                else -> "问卷已加载。可自动选第一项，再由你点击网页中的提交。"
+                            }
+                        }
+                    }
+                    loadUrl(url)
+                    webView = this
+                }
+            }
+        )
+        Text(
+            text = pageStatus,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ActionPillButton(
+                icon = Icons.Rounded.Refresh,
+                text = "自动选第一项",
+                primary = false,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                fillWidthContent = true,
+                onClick = {
+                    val script = """
+                        (function() {
+                          var count = 0;
+                          document.querySelectorAll('#divQuestion div[topic]').forEach(function(block) {
+                            if (!block.querySelector('input:checked')) {
+                              var first = block.querySelector('.jqradio');
+                              if (first) { first.click(); count++; }
+                            }
+                          });
+                          return count;
+                        })();
+                    """.trimIndent()
+                    webView?.evaluateJavascript(script) { value ->
+                        pageStatus = "已自动选择 ${value.trim('"')} 题的第一项。请检查后点击网页中的提交。"
+                    }
+                }
+            )
+            ActionPillButton(
+                icon = Icons.Rounded.CheckCircle,
+                text = "提取当前页答案",
+                primary = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+                fillWidthContent = true,
+                onClick = {
+                    val current = webView
+                    if (current == null) {
+                        pageStatus = "问卷页面尚未加载完成。"
+                    } else {
+                        current.evaluateJavascript("document.documentElement.outerHTML") { encoded ->
+                            val html = runCatching { JSONArray("[$encoded]").getString(0) }.getOrNull()
+                            if (html.isNullOrBlank()) {
+                                pageStatus = "无法读取当前页面，请等待加载完成后重试。"
+                            } else {
+                                onExtractHtml(html)
+                            }
+                        }
+                    }
+                }
+            )
+        }
+        TextButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            Text("返回导入页")
+        }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -150,6 +285,9 @@ fun ImportScreen(
     val importScope = rememberCoroutineScope()
     var rawText by remember { mutableStateOf("") }
     var answerText by remember { mutableStateOf("") }
+    var wjxUrl by rememberSaveable { mutableStateOf("") }
+    var wjxInitialPayload by remember { mutableStateOf<WjxImportPayload?>(null) }
+    var showWjxResultBrowser by rememberSaveable { mutableStateOf(false) }
     var importedImages by remember { mutableStateOf<List<QuestionImportAssetExtractor.ExtractedImportImage>>(emptyList()) }
     var selectedFileName by rememberSaveable { mutableStateOf("未选择文件") }
     var selectedAnswerFileName by rememberSaveable { mutableStateOf("未选择答案文件") }
@@ -218,6 +356,7 @@ fun ImportScreen(
     }
 
     fun clearParsedResult(clearImages: Boolean = false) {
+        wjxInitialPayload = null
         importResult = null
         editableQuestions = emptyList()
         reviewMode = false
@@ -522,6 +661,34 @@ fun ImportScreen(
         )
     }
 
+    if (showWjxResultBrowser && wjxInitialPayload != null) {
+        val initialPayload = wjxInitialPayload ?: return
+        WjxResultBrowserScreen(
+            url = initialPayload.sourceUrl,
+            onBack = { showWjxResultBrowser = false },
+            onExtractHtml = { html ->
+                importScope.launch {
+                    val mergedResult = runCatching {
+                        withContext(Dispatchers.Default) { WjxResultPageParser.merge(initialPayload, html) }
+                    }
+                    mergedResult.onSuccess { payload ->
+                        wjxInitialPayload = payload
+                        rawText = payload.previewText
+                        applyParsedResult(payload.result)
+                        val answeredCount = payload.result.questions.count { it.answer.isNotEmpty() }
+                        statusText = "已从交卷结果提取答案：${payload.result.questions.size} 题，其中 $answeredCount 题有答案。请预览核对后保存。"
+                        isStatusWarn = payload.result.warnings.isNotEmpty()
+                        showWjxResultBrowser = false
+                    }.onFailure { error ->
+                        statusText = "结果页提取失败：${error.message ?: "请先交卷并展开答题解析"}"
+                        isStatusWarn = true
+                    }
+                }
+            }
+        )
+        return
+    }
+
     if (rawFullEditorMode) {
         BackHandler { rawFullEditorMode = false }
         FullImportTextEditorScreen(
@@ -718,6 +885,43 @@ fun ImportScreen(
                 }
             }.onFailure { error ->
                 statusText = "解析失败：${error.message ?: "请检查题库文件格式"}"
+                isStatusWarn = true
+            }
+        }
+    }
+
+    fun startWjxImport() {
+        if (isImportBusy) return
+        val urlSnapshot = wjxUrl.trim()
+        if (urlSnapshot.isBlank()) {
+            statusText = "请先粘贴问卷星链接。"
+            isStatusWarn = true
+            return
+        }
+        isImportBusy = true
+        busyText = "正在获取并解析问卷星题库……"
+        statusText = busyText
+        isStatusWarn = false
+        clearParsedResult(clearImages = true)
+        importScope.launch {
+            val fetchResult = runCatching { WjxImportClient.fetch(urlSnapshot) }
+            isImportBusy = false
+            fetchResult.onSuccess { payload ->
+                wjxInitialPayload = payload
+                useDualImport = false
+                rawText = payload.previewText
+                answerText = ""
+                importedImages = emptyList()
+                selectedFileName = "${payload.surveyTitle}.wjx"
+                selectedAnswerFileName = "未选择答案文件"
+                newBankName = payload.surveyTitle
+                rawTextEditorExpanded = payload.previewText.length <= LARGE_TEXT_PREVIEW_THRESHOLD
+                applyParsedResult(payload.result)
+                val answeredCount = payload.result.questions.count { it.answer.isNotEmpty() }
+                statusText = "已解析问卷星题库：${payload.result.questions.size} 题，其中 $answeredCount 题带公开答案。请预览核对后保存。"
+                isStatusWarn = payload.result.warnings.isNotEmpty()
+            }.onFailure { error ->
+                statusText = "问卷星导入失败：${error.message ?: "请检查链接是否公开且仍可访问"}"
                 isStatusWarn = true
             }
         }
@@ -947,6 +1151,64 @@ fun ImportScreen(
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(Modifier.height(14.dp))
+            Text(
+                text = "问卷星链接导入",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "先读取公开题目；如果答案只在交卷后显示，可进入问卷完成交卷，再提取答题解析。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = wjxUrl,
+                onValueChange = { wjxUrl = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                label = { Text("问卷星链接") },
+                placeholder = { Text("https://ks.wjx.com/vm/……") }
+            )
+            Spacer(Modifier.height(10.dp))
+            ActionPillButton(
+                icon = Icons.Rounded.Link,
+                text = "获取并预览",
+                primary = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                fillWidthContent = true,
+                onClick = { startWjxImport() }
+            )
+            if (wjxInitialPayload?.result?.questions?.any { it.answer.isEmpty() } == true) {
+                Spacer(Modifier.height(10.dp))
+                ActionPillButton(
+                    icon = Icons.Rounded.PlayArrow,
+                    text = "交卷后提取答案",
+                    primary = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    fillWidthContent = true,
+                    onClick = { showWjxResultBrowser = true }
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "交卷会在问卷星产生一条真实提交记录；App 不会在你确认前自动提交。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = "本地文件导入",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(10.dp))
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = ShirohaColors.CardWhite62,

@@ -94,6 +94,7 @@ private enum class WrongBookReviewCountMode(val label: String) {
 
 private const val WRONG_BOOK_PAGE_SCOPE_ALL = "all"
 private const val WRONG_BOOK_PAGE_SCOPE_BANK_PREFIX = "bank:"
+private const val WRONG_BOOK_PAGE_SCOPE_GROUP_PREFIX = "group:"
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -172,16 +173,33 @@ fun WrongBookScreen(
         .takeIf { it.startsWith(WRONG_BOOK_PAGE_SCOPE_BANK_PREFIX) }
         ?.removePrefix(WRONG_BOOK_PAGE_SCOPE_BANK_PREFIX)
     val selectedBank = selectedBankId?.let { id -> banks.firstOrNull { it.id == id } }
-    val effectiveScopeKey = if (selectedBankId == null || selectedBank != null) {
+    val selectedGroupName = selectedScopeKey
+        .takeIf { it.startsWith(WRONG_BOOK_PAGE_SCOPE_GROUP_PREFIX) }
+        ?.removePrefix(WRONG_BOOK_PAGE_SCOPE_GROUP_PREFIX)
+        ?.takeIf { groupName ->
+            banks.any { it.groupName.ifBlank { DEFAULT_BANK_GROUP_NAME } == groupName }
+        }
+    val effectiveScopeKey = if (
+        (selectedBankId == null || selectedBank != null) &&
+        (!selectedScopeKey.startsWith(WRONG_BOOK_PAGE_SCOPE_GROUP_PREFIX) || selectedGroupName != null)
+    ) {
         selectedScopeKey
     } else {
         WRONG_BOOK_PAGE_SCOPE_ALL
     }
-    val wrongBook = selectedBank?.let { bank ->
-        allWrongBook.filter { it.bankId == bank.id }
-    } ?: allWrongBook
-    val scopeLabel = selectedBank?.name ?: "全部题库"
+    val selectedGroupBanks = selectedGroupName?.let { groupName ->
+        banks.filter { it.groupName.ifBlank { DEFAULT_BANK_GROUP_NAME } == groupName }
+    }.orEmpty()
+    val selectedGroupBankIds = selectedGroupBanks.map { it.id }.toSet()
+    val wrongBook = when {
+        selectedBank != null -> allWrongBook.filter { it.bankId == selectedBank.id }
+        selectedGroupName != null -> allWrongBook.filter { it.bankId in selectedGroupBankIds }
+        else -> allWrongBook
+    }
+    val scopeLabel = selectedBank?.name ?: selectedGroupName ?: "全部题库"
     val isSingleBankScope = selectedBank != null
+    val isGroupScope = selectedGroupName != null
+    val isScoped = isSingleBankScope || isGroupScope
 
     val advancedReviewSettingsEnabled = QuizRepository.wrongBookAdvancedReviewSettingsEnabled
     val masteryFilteredEntries = remember(wrongBook, filter) {
@@ -195,8 +213,10 @@ fun WrongBookScreen(
             .filter { entry -> !advancedReviewSettingsEnabled || entry.question.type in selectedTypes }
             .sortBy(sort)
     }
+    val isMasteredWarmup = filter == WrongBookFilter.MASTERED
     val reviewCandidates = filteredEntries.filter {
-        it.status != WrongStatus.MASTERED.label && !QuizRepository.isQuestionSlashed(it.bankId, it.question)
+        (isMasteredWarmup || it.status != WrongStatus.MASTERED.label) &&
+            !QuizRepository.isQuestionSlashed(it.bankId, it.question)
     }
     val selectedReviewCount = if (advancedReviewSettingsEnabled) {
         resolveWrongBookReviewCount(
@@ -232,16 +252,20 @@ fun WrongBookScreen(
 
     if (showClearWrongBookConfirm) {
         ShirohaDangerConfirmDialog(
-            title = if (isSingleBankScope) "确认清空“${selectedBank?.name.orEmpty()}”错题？" else "确认清空全部错题？",
-            message = if (isSingleBankScope) {
-                "这会移除该题库的错题记录，包括错题次数、掌握状态和复习统计。其他题库错题不会受影响。"
-            } else {
-                "这会移除全部题库的错题记录，包括错题次数、掌握状态和复习统计。操作不可撤销。"
+            title = when {
+                isSingleBankScope -> "确认清空“${selectedBank?.name.orEmpty()}”错题？"
+                isGroupScope -> "确认清空“${selectedGroupName.orEmpty()}”全部错题？"
+                else -> "确认清空全部错题？"
             },
-            confirmText = if (isSingleBankScope) "清空当前范围" else "清空全部",
+            message = when {
+                isSingleBankScope -> "这会移除该题库的错题记录，包括错题次数、掌握状态和复习统计。其他题库错题不会受影响。"
+                isGroupScope -> "这会移除该大题库下 ${selectedGroupBanks.size} 个题库的错题记录，其他大题库不会受影响。"
+                else -> "这会移除全部题库的错题记录，包括错题次数、掌握状态和复习统计。操作不可撤销。"
+            },
+            confirmText = if (isScoped) "清空当前范围" else "清空全部",
             onDismiss = { showClearWrongBookConfirm = false },
             onConfirm = {
-                if (selectedBank == null) {
+                if (!isScoped) {
                     QuizRepository.clearWrongBook()
                 } else {
                     wrongBook.toList().forEach(QuizRepository::removeWrongQuestion)
@@ -336,7 +360,14 @@ fun WrongBookScreen(
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold
                         )
-                        StatusChip(if (isSingleBankScope) "单题库" else "全部题库", selected = isSingleBankScope)
+                        StatusChip(
+                            when {
+                                isSingleBankScope -> "单题库"
+                                isGroupScope -> "大题库"
+                                else -> "全部题库"
+                            },
+                            selected = isScoped
+                        )
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -384,10 +415,14 @@ fun WrongBookScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = selectedBank?.let { bank ->
-                                val groupName = bank.groupName.ifBlank { DEFAULT_BANK_GROUP_NAME }
-                                "$groupName · 错题 ${wrongBook.size} 条"
-                            } ?: "当前显示全部题库的 ${allWrongBook.size} 道错题",
+                            text = when {
+                                selectedBank != null -> {
+                                    val groupName = selectedBank.groupName.ifBlank { DEFAULT_BANK_GROUP_NAME }
+                                    "$groupName · 错题 ${wrongBook.size} 条"
+                                }
+                                isGroupScope -> "包含 ${selectedGroupBanks.size} 个题库 · 错题 ${wrongBook.size} 条"
+                                else -> "当前显示全部题库的 ${allWrongBook.size} 道错题"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -405,7 +440,7 @@ fun WrongBookScreen(
 
             if (wrongBook.isEmpty()) {
                 Spacer(Modifier.height(14.dp))
-                NoticeCard("当前题库暂无错题。可以切换到其他题库或全部题库。")
+                NoticeCard("当前范围暂无错题。可以切换到其他大题库、单个题库或全部题库。")
             } else {
                 if (smartReviewEnabled) {
                     Spacer(Modifier.height(16.dp))
@@ -419,6 +454,7 @@ fun WrongBookScreen(
                                 QuizRepository.startWrongBookPractice(
                                     entries = smartReviewEntries,
                                     includeMastered = true,
+                                    preserveMasteredState = true,
                                     sourceLabel = "今日复习"
                                 )
                             ) {
@@ -582,6 +618,10 @@ fun WrongBookScreen(
                 }
 
                 Spacer(Modifier.height(16.dp))
+                if (isMasteredWarmup && reviewEntries.isNotEmpty()) {
+                    NoticeCard("温习已掌握错题：本次即使答错，也不会重新放回未掌握错题。")
+                    Spacer(Modifier.height(12.dp))
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -590,6 +630,7 @@ fun WrongBookScreen(
                         icon = Icons.Rounded.PlayArrow,
                         text = when {
                             reviewEntries.isEmpty() -> "暂无可复习题目"
+                            isMasteredWarmup -> "温习已掌握 ${reviewEntries.size} 题"
                             advancedReviewSettingsEnabled -> "开始复习 ${reviewEntries.size} 题"
                             else -> "刷错题"
                         },
@@ -600,7 +641,15 @@ fun WrongBookScreen(
                             .height(50.dp),
                         fillWidthContent = true,
                         onClick = {
-                            if (reviewEntries.isNotEmpty() && QuizRepository.startWrongBookPractice(reviewEntries)) {
+                            if (
+                                reviewEntries.isNotEmpty() &&
+                                QuizRepository.startWrongBookPractice(
+                                    entries = reviewEntries,
+                                    includeMastered = isMasteredWarmup,
+                                    preserveMasteredState = isMasteredWarmup,
+                                    sourceLabel = if (isMasteredWarmup) "已掌握温习" else "错题本"
+                                )
+                            ) {
                                 onGoPractice()
                             }
                         }
@@ -622,7 +671,7 @@ fun WrongBookScreen(
                     NoticeCard(
                         text = when {
                             advancedReviewSettingsEnabled && selectedTypes.none { it in availableTypes } -> "请至少选择一种有错题的题型。"
-                            filter == WrongBookFilter.MASTERED -> "已掌握题不会进入手动复习。需要复习时可先标为未掌握。"
+                            filter == WrongBookFilter.MASTERED -> "当前范围没有可温习的已掌握错题。"
                             else -> "当前筛选下没有需要复习的错题。"
                         }
                     )
@@ -688,6 +737,15 @@ private fun WrongBookScopeDialog(
                         color = ShirohaColors.TextSecondary,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(top = 8.dp)
+                    )
+                    val groupKey = WRONG_BOOK_PAGE_SCOPE_GROUP_PREFIX + entry.key
+                    val groupBankIds = entry.value.map { it.id }.toSet()
+                    val groupWrongCount = wrongBook.count { it.bankId in groupBankIds }
+                    WrongBookScopeOption(
+                        title = "整个「${entry.key}」",
+                        desc = "错题 $groupWrongCount 题 · ${entry.value.size} 个题库 · 共 ${entry.value.sumOf { it.questions.size }} 题",
+                        selected = selectedScopeKey == groupKey,
+                        onClick = { onSelect(groupKey) }
                     )
                     entry.value.forEach { bank ->
                         val key = WRONG_BOOK_PAGE_SCOPE_BANK_PREFIX + bank.id

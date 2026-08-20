@@ -387,6 +387,7 @@ object QuizRepository {
     val practiceSequentialProgress = mutableStateMapOf<String, Int>()
     private val practiceReciteSequentialProgress = mutableStateMapOf<String, Int>()
     private val practiceQuestionBankIds = mutableStateMapOf<String, String>()
+    private val practiceWrongBookStateProtectedKeys = mutableStateMapOf<String, Boolean>()
     private var practiceQuestionSessionKeys by mutableStateOf<List<String>>(emptyList())
     private var practiceStartedAt by mutableStateOf<Long?>(null)
     private var practiceSessionScopeType: String? = null
@@ -725,6 +726,12 @@ object QuizRepository {
         if (rememberedWrongBookScopeKey == "bank:$bankId") {
             rememberedWrongBookScopeKey = "all"
         }
+        if (
+            rememberedWrongBookScopeKey == "group:$removedGroupName" &&
+            banks.none { normalizeBankGroupName(it.groupName) == removedGroupName }
+        ) {
+            rememberedWrongBookScopeKey = "all"
+        }
 
         if (removingActive || banks.none { it.id == activeBankId }) {
             activeBankId = banks.firstOrNull()?.id
@@ -786,6 +793,12 @@ object QuizRepository {
         }
         if (practiceScopeType == PRACTICE_SCOPE_GROUP && practiceScopeValue == oldGroupName && banks.none { normalizeBankGroupName(it.groupName) == oldGroupName }) {
             fallbackPracticeScopeToActiveBank()
+        }
+        if (
+            rememberedWrongBookScopeKey == "group:$oldGroupName" &&
+            banks.none { normalizeBankGroupName(it.groupName) == oldGroupName }
+        ) {
+            rememberedWrongBookScopeKey = "all"
         }
         persist()
         return true
@@ -1151,6 +1164,7 @@ object QuizRepository {
         practiceAnswerResults.clear()
         practiceDraftAnswers.clear()
         practiceQuestionBankIds.clear()
+        practiceWrongBookStateProtectedKeys.clear()
         practiceOptionShuffleSeed = System.currentTimeMillis()
         selectedItems.forEachIndexed { index, item ->
             val sessionKey = practiceQuestionSessionKeys[index]
@@ -1190,6 +1204,7 @@ object QuizRepository {
     fun startWrongBookPractice(
         entries: List<WrongQuestionEntry> = reviewDueWrongEntries(),
         includeMastered: Boolean = false,
+        preserveMasteredState: Boolean = false,
         sourceLabel: String = "错题本"
     ): Boolean {
         val selectedEntries = entries
@@ -1206,13 +1221,28 @@ object QuizRepository {
                 )
             }
         if (sourceItems.isEmpty()) return false
-        return startPracticeSession(
+        val started = startPracticeSession(
             questionCount = sourceItems.size,
             allowedTypes = QuestionType.values().toSet(),
             sourceItems = sourceItems,
             sourceLabel = sourceLabel,
             randomize = false
         )
+        if (started && preserveMasteredState) {
+            val masteredQuestionKeys = selectedEntries
+                .filter { it.status == WrongStatus.MASTERED.label }
+                .map { it.bankId + "#" + it.question.id }
+                .toSet()
+            practiceQuestionSessionKeys.forEachIndexed { index, sessionKey ->
+                val question = practiceQuestions.getOrNull(index) ?: return@forEachIndexed
+                val bankId = practiceQuestionBankIds[sessionKey].orEmpty()
+                if (bankId + "#" + question.id in masteredQuestionKeys) {
+                    practiceWrongBookStateProtectedKeys[sessionKey] = true
+                }
+            }
+            persistPracticeSession()
+        }
+        return started
     }
 
     fun startTodayWrongBookReview(): Boolean {
@@ -1221,6 +1251,7 @@ object QuizRepository {
         return startWrongBookPractice(
             entries = entries,
             includeMastered = true,
+            preserveMasteredState = true,
             sourceLabel = "今日复习"
         )
     }
@@ -1529,6 +1560,7 @@ object QuizRepository {
         practiceAnswerResults.remove(currentSessionKey)
         practiceDraftAnswers.remove(currentSessionKey)
         practiceQuestionBankIds.remove(currentSessionKey)
+        practiceWrongBookStateProtectedKeys.remove(currentSessionKey)
         practiceLastResult = null
         selectedAnswer = emptyList()
 
@@ -2060,7 +2092,9 @@ object QuizRepository {
         )
         practiceDraftAnswers.remove(sessionKey)
 
-        if (result.autoScored && result.correct) {
+        if (practiceWrongBookStateProtectedKeys[sessionKey] == true) {
+            // 温习已掌握错题时，只记录本次结果，不改变错题本中的掌握状态。
+        } else if (result.autoScored && result.correct) {
             markWrongQuestionRight(bank = bank, question = question)
         } else if (result.autoScored) {
             addWrongQuestion(
@@ -2093,7 +2127,9 @@ object QuizRepository {
                 sourceBankId = bank?.id,
                 sourceBankName = bank?.name
             )
-            if (result.autoScored && result.correct) {
+            if (practiceWrongBookStateProtectedKeys[sessionKey] == true) {
+                // 保留已掌握题的错题本状态。
+            } else if (result.autoScored && result.correct) {
                 markWrongQuestionRight(bank = bank, question = question)
             } else if (result.autoScored) {
                 addWrongQuestion(
@@ -2179,7 +2215,9 @@ object QuizRepository {
                 sourceBankId = bank?.id,
                 sourceBankName = bank?.name
             )
-            if (result.autoScored && result.correct) {
+            if (practiceWrongBookStateProtectedKeys[sessionKey] == true) {
+                // 保留已掌握题的错题本状态。
+            } else if (result.autoScored && result.correct) {
                 markWrongQuestionRight(bank = bank, question = question)
             } else if (result.autoScored) {
                 addWrongQuestion(
@@ -3511,6 +3549,7 @@ object QuizRepository {
         practiceAnswerResults.clear()
         practiceDraftAnswers.clear()
         practiceQuestionBankIds.clear()
+        practiceWrongBookStateProtectedKeys.clear()
         practiceQuestionSessionKeys = emptyList()
         practiceOptionShuffleSeed = System.currentTimeMillis()
         practiceStartedAt = null
@@ -4161,9 +4200,17 @@ object QuizRepository {
     private fun normalizeRememberedWrongBookScopeKey(value: String?, availableBanks: List<QuizBank>): String {
         val normalized = value?.trim().orEmpty()
         if (normalized == "all") return "all"
-        if (!normalized.startsWith("bank:")) return "all"
-        val bankId = normalized.removePrefix("bank:")
-        return normalized.takeIf { bankId.isNotBlank() && availableBanks.any { it.id == bankId } } ?: "all"
+        if (normalized.startsWith("bank:")) {
+            val bankId = normalized.removePrefix("bank:")
+            return normalized.takeIf { bankId.isNotBlank() && availableBanks.any { it.id == bankId } } ?: "all"
+        }
+        if (normalized.startsWith("group:")) {
+            val groupName = normalizeBankGroupName(normalized.removePrefix("group:"))
+            return "group:$groupName".takeIf {
+                availableBanks.any { normalizeBankGroupName(it.groupName) == groupName }
+            } ?: "all"
+        }
+        return "all"
     }
 
     private fun normalizeRememberedWrongBookFilter(value: String?): String = when (value) {
@@ -4540,6 +4587,10 @@ object QuizRepository {
             drafts.put(JSONObject().put("sessionKey", sessionKey).put("answer", JSONArray(answer)))
         }
         root.put("drafts", drafts)
+        root.put(
+            "wrongBookStateProtectedKeys",
+            JSONArray(practiceWrongBookStateProtectedKeys.filterValues { it }.keys.toList())
+        )
 
         val results = JSONArray()
         practiceAnswerResults.forEach { (sessionKey, result) ->
@@ -4614,6 +4665,11 @@ object QuizRepository {
                 practiceDraftAnswers[sessionKey] = parseOrderedStringArray(item.optJSONArray("answer"))
             }
         }
+
+        practiceWrongBookStateProtectedKeys.clear()
+        parseOrderedStringArray(root.optJSONArray("wrongBookStateProtectedKeys"))
+            .filter { it in restoredKeys }
+            .forEach { practiceWrongBookStateProtectedKeys[it] = true }
 
         practiceAnswerResults.clear()
         practiceSessionResults.clear()
